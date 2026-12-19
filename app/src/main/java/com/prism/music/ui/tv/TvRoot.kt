@@ -71,6 +71,7 @@ sealed interface TvRoute {
 
 /** Moving between Prism TV's pages: [go] opens one over the others, [back] closes the top one. */
 class TvNav(private val stack: SnapshotStateList<TvRoute>, private val memory: TvFocusMemory, private val sectionKey: () -> String) {
+    internal var youtube: TvYouTube? = null
     val top: TvRoute? get() = stack.lastOrNull()
 
     fun go(route: TvRoute) {
@@ -109,7 +110,13 @@ fun TvRoot(link: kotlinx.coroutines.flow.MutableStateFlow<android.net.Uri?> = re
         val stack = remember { mutableStateListOf<TvRoute>() }
         val memory = remember { TvFocusMemory() }
         val sectionKey = "section:${section.name}"
-        val nav = remember(stack, memory) { TvNav(stack, memory) { "section:${section.name}" } }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        val nav = remember(stack, memory, context, owner) {
+            TvNav(stack, memory) { "section:${section.name}" }.apply {
+                if (TvYouTube.enabled) youtube = TvYouTube(context, owner)
+            }
+        }
         // First run (plan §2): welcome, then sign in with the phone or carry on without an account.
         val c = com.prism.music.ui.theme.LocalContainer.current
         nav.firstRunDone = { c.settings.setOnboarded(true); c.settings.setTvWelcomed(); nav.clear() }
@@ -117,12 +124,18 @@ fun TvRoot(link: kotlinx.coroutines.flow.MutableStateFlow<android.net.Uri?> = re
         // sign-in with the phone).
         androidx.compose.runtime.LaunchedEffect(Unit) {
             val s = c.settings.current
-            if (tvWelcomeDue(s.tv.welcomed, s.isLoggedIn)) nav.go(TvRoute.Welcome)
+            if (tvWelcomeDue(s.tv.welcomed, s.isLoggedIn)) {
+                if (nav.youtube != null) nav.firstRunDone() else nav.go(TvRoute.Welcome)
+            }
         }
         // What the player has to say (a song that wouldn't play, Sing letting go so the song plays): the phone showed it,
         // the TV said nothing, and a song that failed looked as if it were still loading (1.8.1, Reddit).
         androidx.compose.runtime.LaunchedEffect(Unit) {
-            c.player.errors.collect { android.widget.Toast.makeText(c.app, it, android.widget.Toast.LENGTH_LONG).show() }
+            c.player.errors.collect {
+                if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    android.widget.Toast.makeText(c.app, it, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
         }
         BackHandler(enabled = stack.isNotEmpty() || section != TvSection.HOME) {
             if (!nav.back()) { section = TvSection.HOME; memory.opening("section:${TvSection.HOME.name}") }
@@ -141,12 +154,14 @@ fun TvRoot(link: kotlinx.coroutines.flow.MutableStateFlow<android.net.Uri?> = re
                 // On the app's scope: clearing the link above starts this effect again, which cancelled the song's play
                 // halfway (the player said "One moment", then went back).
                 is TvLink.Song -> {
+                    nav.youtube?.let { it.play(l.id, l.list); return@LaunchedEffect }
                     nav.go(TvRoute.Player)
                     c.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
                         if (l.list != null) TvPlay.watchQueue(c, l.id, l.list) else TvPlay.single(c, l.id)
                     }
                 }
                 is TvLink.Queue -> {
+                    nav.youtube?.let { it.play(l.videoIds.firstOrNull().orEmpty()); return@LaunchedEffect }
                     nav.go(TvRoute.Player)
                     c.scope.launch(kotlinx.coroutines.Dispatchers.Main) { TvPlay.videoQueue(c, l.videoIds) }
                 }

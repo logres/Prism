@@ -291,6 +291,7 @@ internal fun openOwn(
             val songs = withContext(Dispatchers.IO) { runCatching { c.seasonal.mix(id)?.songs }.getOrNull() }.orEmpty()
                 .let { com.prism.music.data.foryou.MadeForYou.filterDisliked(id, it, c.library.dislikedIds.value) }
             if (songs.isNotEmpty()) {
+                if (nav.handoff(songs.first())) return@launch
                 c.player.playQueue(songs, 0, QueueSource(QueueKind.PLAYLIST, item.title, originId = id))
                 nav.go(TvRoute.Player)
             } else android.widget.Toast.makeText(c.app, tr(R.string.couldn_t_load, item.title), android.widget.Toast.LENGTH_SHORT).show()
@@ -301,6 +302,7 @@ internal fun openOwn(
     val list = plays[item.id]?.takeIf { it.songs.isNotEmpty() } ?: return false
     val songs = tvPlaySongs(item.id, list.songs, c.library.dislikedIds.value)
     if (songs.isEmpty()) return false
+    if (nav.handoff(songs.first())) return true
     c.player.playQueue(songs, 0, QueueSource(QueueKind.PLAYLIST, list.title, originId = item.id))
     nav.go(TvRoute.Player)
     return true

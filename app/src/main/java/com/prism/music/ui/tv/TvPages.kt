@@ -147,7 +147,7 @@ fun TvHomePlace(nav: TvNav, onSearch: () -> Unit) {
     // Updates on the TV (plan §2): the same banner and installer as the phone (Android asks once to allow installs).
     val update by c.updates.available.collectAsState()
     val progress by c.updates.progress.collectAsState()
-    LaunchedEffect(Unit) { c.updates.check() }
+    LaunchedEffect(Unit) { if (nav.youtube == null) c.updates.check() }
     val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
     val greeting = settings.greetingText.trim().ifBlank {
         when (hour) { in 5..11 -> tr(R.string.good_morning); in 12..17 -> tr(R.string.good_afternoon); else -> tr(R.string.good_evening) }
@@ -206,8 +206,13 @@ internal fun open(
     launch: (suspend () -> Unit) -> Unit,
 ): Boolean {
     when (item) {
-        is SongItem -> { TvPlay.song(c, row, index, rowTitle, radio); nav.go(TvRoute.Player) }
-        is PlaylistItem -> if (item.isMix) launch { if (TvPlay.mix(c, item)) nav.go(TvRoute.Player) } else nav.go(TvRoute.Collection(item))
+        is SongItem -> if (!nav.handoff(item.song)) {
+            TvPlay.song(c, row, index, rowTitle, radio)
+            nav.go(TvRoute.Player)
+        }
+        is PlaylistItem -> if (item.isMix) launch {
+            if (TvPlay.mix(c, item, nav) && nav.youtube == null) nav.go(TvRoute.Player)
+        } else nav.go(TvRoute.Collection(item))
         is AlbumItem -> nav.go(TvRoute.Collection(item))
         is ArtistItem -> nav.go(TvRoute.Artist(item.id))
         is com.prism.music.data.model.MoodItem -> nav.go(TvRoute.Mood(item))
@@ -382,8 +387,12 @@ fun TvCollectionPage(item: BrowseItem, nav: TvNav) {
     val songs = if (item is PlaylistItem) com.prism.music.data.foryou.MadeForYou.filterDisliked(item.id, p?.songs.orEmpty(), disliked) else p?.songs.orEmpty()
     val kind = if (item is AlbumItem) QueueKind.ALBUM else QueueKind.PLAYLIST
     val play: (Int, Boolean) -> Unit = { from, shuffle ->
-        if (songs.isEmpty()) Toast.makeText(context, tr(R.string.couldn_t_start, item.title), Toast.LENGTH_SHORT).show()
-        else { c.player.playQueue(songs, from, QueueSource(kind, p?.title ?: item.title, originId = item.id, page = item), shuffle = shuffle); nav.go(TvRoute.Player) }
+        val song = if (shuffle && nav.youtube != null) songs.filterNot { it.unavailable }.randomOrNull() else songs.getOrNull(from)
+        if (song == null) Toast.makeText(context, tr(R.string.couldn_t_start, item.title), Toast.LENGTH_SHORT).show()
+        else if (!nav.handoff(song, item.id)) {
+            c.player.playQueue(songs, from, QueueSource(kind, p?.title ?: item.title, originId = item.id, page = item), shuffle = shuffle)
+            nav.go(TvRoute.Player)
+        }
     }
     val details = listOfNotNull(p?.subtitle?.takeIf { it.isNotBlank() }, p?.secondSubtitle?.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { item.subtitle }
     val accent = rememberTvAccent(p?.thumbnail ?: item.thumbnail)
@@ -408,16 +417,25 @@ fun TvArtistPage(id: String, nav: TvNav) {
     val shelves = p?.shelves.orEmpty().map { s -> s to s.items.filter { it !is com.prism.music.data.model.MoodItem } }.filter { it.second.isNotEmpty() }
     val fail = { Toast.makeText(context, tr(R.string.couldn_t_start, p?.name ?: ""), Toast.LENGTH_SHORT).show() }
     val accent = rememberTvAccent(p?.thumbnail)
+    fun startArtist(radio: Boolean = false) {
+        scope.launch {
+            if (!TvPlay.artist(c, nav, id, radio)) fail()
+            else if (nav.youtube == null) nav.go(TvRoute.Player)
+        }
+    }
     TvArtistScreen(
         p?.name ?: tr(R.string.one_moment), p?.subscribers, p?.thumbnail,
         shelves.map { (s, items) -> TvShelf(s.title, items.map { it.toTvItem() }) },
         onPlay = {
             val top = shelves.firstOrNull { (_, items) -> items.any { it is SongItem } }
-            if (top == null) scope.launch { if (TvPlay.artist(c, id)) nav.go(TvRoute.Player) else fail() }
-            else { TvPlay.song(c, top.second, top.second.indexOfFirst { it is SongItem }, top.first.title, radio = false); nav.go(TvRoute.Player) }
+            if (top == null) startArtist()
+            else {
+                val i = top.second.indexOfFirst { it is SongItem }
+                open(c, nav, top.second[i], top.second, i, top.first.title, radio = false) { scope.launch { it() } }
+            }
         },
-        onShuffle = { scope.launch { if (TvPlay.artist(c, id)) nav.go(TvRoute.Player) else fail() } },
-        onRadio = { scope.launch { if (TvPlay.artist(c, id, radio = true)) nav.go(TvRoute.Player) else fail() } },
+        onShuffle = { startArtist() },
+        onRadio = { startArtist(radio = true) },
         onItem = { r, i ->
             val (shelf, items) = shelves.getOrNull(r) ?: return@TvArtistScreen
             open(c, nav, items.getOrNull(i) ?: return@TvArtistScreen, items, i, shelf.title, radio = false) { scope.launch { it() } }

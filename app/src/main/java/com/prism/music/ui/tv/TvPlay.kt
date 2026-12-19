@@ -28,7 +28,11 @@ object TvPlay {
     }
 
     /** A station or mix: it only exists as a watch queue, started here (as on the phone; a station can open on a live stream). */
-    suspend fun mix(c: AppContainer, mix: PlaylistItem): Boolean {
+    suspend fun mix(c: AppContainer, mix: PlaylistItem, nav: TvNav): Boolean {
+        if (nav.youtube != null && !mix.seedVideoId.isNullOrBlank()) {
+            nav.youtube?.play(mix.seedVideoId.orEmpty(), mix.id)
+            return true
+        }
         val r = try {
             withContext(Dispatchers.IO) { c.radio(mix.seedVideoId, mix.id, mix.params, keepFirst = true) }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -38,6 +42,7 @@ object TvPlay {
         }
         if (r == null || r.songs.isEmpty()) return false
         val first = r.songs.first()
+        if (nav.handoff(first, mix.id)) return true
         val live = first.isLive || withContext(Dispatchers.IO) {
             withTimeoutOrNull(LIVE_CHECK_MS) { runCatching { c.streams.isLive(first.id) }.getOrDefault(false) } ?: false
         }
@@ -77,7 +82,7 @@ object TvPlay {
     }
 
     /** An artist, shuffled (YouTube's shuffle of their songs), or their radio ([radio]). */
-    suspend fun artist(c: AppContainer, id: String, radio: Boolean = false): Boolean = tried tried@{
+    suspend fun artist(c: AppContainer, nav: TvNav, id: String, radio: Boolean = false): Boolean = tried tried@{
         val a = withContext(Dispatchers.IO) { c.ytm.artist(id) }
         val list = (if (radio) a.radioPlaylistId ?: a.shufflePlaylistId else a.shufflePlaylistId ?: a.radioPlaylistId) ?: return@tried false
         val r = withContext(Dispatchers.IO) {
@@ -85,6 +90,7 @@ object TvPlay {
             else c.radio(a.shuffleVideoId ?: a.radioVideoId, list, a.shuffleParams ?: a.radioParams)
         }
         if (r.songs.isEmpty()) return@tried false
+        if (nav.handoff(r.songs.first(), list)) return@tried true
         c.player.playQueue(r.songs, 0, QueueSource(QueueKind.RADIO, if (radio) tr(R.string.mix, a.name) else a.name, originId = id))
         true
     }
